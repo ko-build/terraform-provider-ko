@@ -2,6 +2,8 @@ module github.com/ko-build/terraform-provider-ko
 
 go 1.27.0
 
+toolchain go1.27.5
+
 require (
 	github.com/aws/aws-lambda-go v1.55.1
 	github.com/awslabs/amazon-ecr-credential-helper/ecr-login v0.13.0
