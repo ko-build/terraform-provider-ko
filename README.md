@@ -29,3 +29,18 @@ See provider examples:
 The image will be rebuilt every time it's _referenced_, and will only report as having changed if the image that was built was different since the last time the image resource was read.
 
 This means that `terraform plan` will rebuild all referenced images, but only show diffs if rebuilds resulted in new images since last time the plan was made.
+
+### Ignoring version control changes
+
+Go embeds version control information, such as the commit, in the binaries it builds. This means every new commit results in a new image, even if nothing that goes into the image changed.
+
+To avoid redeploying in that case, set `ignore_buildvcs_changes`:
+
+```
+resource "ko_build" "example" {
+  importpath              = "github.com/ko-build/terraform-provider-ko/cmd/test"
+  ignore_buildvcs_changes = true
+}
+```
+
+The image still includes the version control information. It describes the commit the image was built from, which can be older than the current commit.

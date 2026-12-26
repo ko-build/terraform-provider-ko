@@ -24,6 +24,7 @@ Sample resource in the Terraform provider scaffolding.
 - `base_image` (String) base image to use
 - `env` (List of String) Extra environment variables to pass to the go build
 - `go_binary_path` (String) Path to the Go binary to use for builds (sets KO_GO_PATH)
+- `ignore_buildvcs_changes` (Boolean) If true, don't report a change when the only difference in the image is the version control information that Go embeds in the binary, such as the commit. The image still includes that information, but `image_ref` keeps pointing to the image built from the earlier commit until something else changes. This requires an extra build when the image is created.
 - `ldflags` (List of String) Extra ldflags to pass to the go build
 - `platforms` (List of String) Which platform to use when pulling a multi-platform base. Format: all | <os>[/<arch>[/<variant>]][,platform]*
 - `repo` (String) Container repository to publish images to. If set, this overrides the provider's `repo`, and the image name will be exactly the specified `repo`, without the importpath appended.
@@ -33,5 +34,6 @@ Sample resource in the Terraform provider scaffolding.
 
 ### Read-Only
 
+- `digest_without_buildvcs` (String) Digest the image would have without embedded version control information. Only set if `ignore_buildvcs_changes` is true. This is only used to detect changes, no image with this digest is pushed.
 - `id` (String) The ID of this resource.
 - `image_ref` (String) built image reference by digest
