@@ -139,6 +139,17 @@ func resourceBuild() *schema.Resource {
 				Type:        schema.TypeString,
 				ForceNew:    true, // Any time this changes, don't try to update in-place, just create it.
 			},
+			"ignore_buildvcs_changes": {
+				Description: "If true, don't report a change when the only difference in the image is the version control information that Go embeds in the binary, such as the commit. The image still includes that information, but `image_ref` keeps pointing to the image built from the earlier commit until something else changes. This requires an extra build when the image is created.",
+				Optional:    true,
+				Type:        schema.TypeBool,
+				ForceNew:    true, // Any time this changes, don't try to update in-place, just create it.
+			},
+			"digest_without_buildvcs": {
+				Description: "Digest the image would have without embedded version control information. Only set if `ignore_buildvcs_changes` is true. This is only used to detect changes, no image with this digest is pushed.",
+				Type:        schema.TypeString,
+				Computed:    true,
+			},
 		},
 	}
 }
@@ -156,6 +167,7 @@ type buildOptions struct {
 	env          []string // Extra environment variables to pass to the go build.
 	tags         []string // Which tags to use for the produced image instead of the default 'latest'
 	goBinaryPath string   // Path to go binary (sets KO_GO_PATH)
+	omitBuildVCS bool     // If true, build without embedding version control information.
 }
 
 var (
@@ -176,6 +188,11 @@ func (o *buildOptions) makeBuilder(ctx context.Context) (*build.Caching, error) 
 		os.Setenv("KO_GO_PATH", o.goBinaryPath)
 	}
 
+	var flags []string
+	if o.omitBuildVCS {
+		flags = append(flags, "-buildvcs=false")
+	}
+
 	bo := []build.Option{
 		build.WithTrimpath(true),
 		build.WithPlatforms(o.platforms...),
@@ -183,6 +200,7 @@ func (o *buildOptions) makeBuilder(ctx context.Context) (*build.Caching, error) 
 			o.ip: {
 				Ldflags: o.ldflags,
 				Env:     o.env,
+				Flags:   flags,
 			}}),
 		build.WithBaseImages(func(_ context.Context, _ string) (name.Reference, build.Result, error) {
 			ref, err := name.ParseReference(o.baseImage)
@@ -444,16 +462,36 @@ func resourceKoBuildCreate(ctx context.Context, d *schema.ResourceData, meta int
 		return diag.Errorf("configuring provider: %v", err)
 	}
 
-	res, _, err := doBuild(ctx, fromData(d, po))
+	opts := fromData(d, po)
+	res, _, err := doBuild(ctx, opts)
 	if err != nil {
 		return diag.Errorf("[id=%s] create doBuild: %v", d.Id(), err)
 	}
-	ref, err := doPublish(ctx, res, fromData(d, po))
+
+	// Build again without VCS information, to have something to compare against on read.
+	// Do this before publishing, so that a failure doesn't leave behind an untracked image.
+	var digestWithoutVCS string
+	if d.Get("ignore_buildvcs_changes").(bool) {
+		noVCS := opts
+		noVCS.omitBuildVCS = true
+		r, _, err := doBuild(ctx, noVCS)
+		if err != nil {
+			return diag.Errorf("[id=%s] create doBuild without buildvcs: %v", d.Id(), err)
+		}
+		h, err := r.Digest()
+		if err != nil {
+			return diag.Errorf("[id=%s] create digest without buildvcs: %v", d.Id(), err)
+		}
+		digestWithoutVCS = h.String()
+	}
+
+	ref, err := doPublish(ctx, res, opts)
 	if err != nil {
 		return diag.Errorf("[id=%s] create doPublish: %v", d.Id(), err)
 	}
 
 	_ = d.Set("image_ref", ref)
+	_ = d.Set("digest_without_buildvcs", digestWithoutVCS)
 	d.SetId(ref)
 	return nil
 }
@@ -466,8 +504,23 @@ func resourceKoBuildRead(ctx context.Context, d *schema.ResourceData, meta inter
 		return diag.Errorf("configuring provider: %v", err)
 	}
 
+	opts := fromData(d, po)
+
+	// By default, the rebuilt image must match the published one exactly.
+	// When ignoring VCS changes, compare builds without VCS information instead.
+	want := d.Id()
+	if digest := d.Get("digest_without_buildvcs").(string); digest != "" && d.Get("ignore_buildvcs_changes").(bool) {
+		published, err := name.NewDigest(d.Id())
+		if err != nil {
+			return diag.Errorf("[id=%s] parsing published image: %v", d.Id(), err)
+		}
+		// Keep the published repo in the comparison, so that changing repos is still reported.
+		want = published.Context().Digest(digest).String()
+		opts.omitBuildVCS = true
+	}
+
 	var diags diag.Diagnostics
-	_, ref, err := doBuild(ctx, fromData(d, po))
+	_, ref, err := doBuild(ctx, opts)
 	if err != nil {
 		ref = zeroRef
 		diags = append(diags, diag.Diagnostic{
@@ -477,11 +530,11 @@ func resourceKoBuildRead(ctx context.Context, d *schema.ResourceData, meta inter
 		})
 	}
 
-	_ = d.Set("image_ref", ref)
-	if ref != d.Id() || ref == zeroRef {
+	if ref != want || ref == zeroRef {
+		_ = d.Set("image_ref", ref)
 		d.SetId("") // triggers create on next apply.
 	} else {
-		d.SetId(ref)
+		_ = d.Set("image_ref", d.Id())
 	}
 	return diags
 }
